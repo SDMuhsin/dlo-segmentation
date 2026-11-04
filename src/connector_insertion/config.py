@@ -69,6 +69,11 @@ class ConnectorInsertionConfig:
     # --- colour --------------------------------------------------------------
     wire_tint: float = 0.0               # 0 native asset colours, 1 tinted to frame wire colour
     asset_color_jitter: float = 0.0      # +- fraction brightness / per-channel gain
+    light_variant_prob: float = 0.0      # white / pale plastic variant
+    metal_variant_prob: float = 0.0      # grey / silver variant, brighter mating end
+    colour_variant_prob: float = 0.0     # random hue and saturation, asset shading kept
+    hue_jitter_deg: float = 0.0          # +- global hue rotation
+    sat_jitter: float = 0.0              # +- fraction saturation scale
 
     # --- point sampling ------------------------------------------------------
     spacing_px: float = 0.5              # target splat spacing at the final size
@@ -129,6 +134,12 @@ class ConnectorInsertionConfig:
         chk(0.0 <= self.wire_overlap_frac <= 0.5, "wire_overlap_frac must lie in [0, 0.5]")
         chk(0.0 <= self.wire_tint <= 1.0, "wire_tint must lie in [0, 1]")
         chk(0.0 <= self.asset_color_jitter < 1.0, "asset_color_jitter must lie in [0, 1)")
+        for n in ("light_variant_prob", "metal_variant_prob", "colour_variant_prob"):
+            chk(0.0 <= getattr(self, n) <= 1.0, f"{n} must lie in [0, 1]")
+        chk(self.light_variant_prob + self.metal_variant_prob + self.colour_variant_prob <= 1.0,
+            "the three variant probabilities must sum to <= 1")
+        chk(0.0 <= self.hue_jitter_deg <= 180.0, "hue_jitter_deg must lie in [0, 180]")
+        chk(0.0 <= self.sat_jitter < 1.0, "sat_jitter must lie in [0, 1)")
         chk(self.spacing_px > 0, "spacing_px must be > 0")
         chk(1 <= self.min_points <= self.max_points, "need 1 <= min_points <= max_points")
         chk(self.cluster_eps > 0, "cluster_eps must be > 0")

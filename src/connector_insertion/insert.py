@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from .colour import mean_wire_bgr, tint_and_jitter
+from .colour import connector_colours, mean_wire_bgr
 from .config import ConnectorInsertionConfig
 from .constants import INSERTED_CONNECTOR_LABEL, RNG_OFFSET
 from .library import ConnectorAsset, ConnectorLibrary
@@ -107,8 +107,8 @@ def plan_connector_insertion(pcl: np.ndarray, seg: np.ndarray, point_rgb: np.nda
         pl = place_asset(asset, slot, cfg, draws)
         if wire_bgr is None:
             wire_bgr = mean_wire_bgr(point_rgb, seg, slot.indices)
-        col = tint_and_jitter(pl.colors, wire_bgr, cfg.wire_tint,
-                              cfg.asset_color_jitter, np.asarray(draws.u_color))
+        col, variant = connector_colours(pl.colors, pl.axial, wire_bgr, cfg,
+                                         draws.u_color, draws.aug_uniforms())
         drop[slot.indices] = True
         ins_slots.append(InsertedSlot(n_done, n_done + len(pl.points), slot, asset, draws,
                                       wire_bgr, pl.fit.scale))
@@ -118,7 +118,7 @@ def plan_connector_insertion(pcl: np.ndarray, seg: np.ndarray, point_rgb: np.nda
                     target_length_px=pl.fit.target_length_px,
                     raw_length_px=pl.fit.raw_length_px, clamped=pl.fit.clamped,
                     n_points=int(len(pl.points)), roll_deg=pl.roll_deg,
-                    flipped=pl.flipped, tilt_deg=pl.tilt_deg)
+                    flipped=pl.flipped, tilt_deg=pl.tilt_deg, colour_variant=variant)
     if not pts:
         out = empty_insertion(n, "no slot replaced")
         out.report.update(enabled=True, n_slots=len(slots), slots=rep)
@@ -148,6 +148,6 @@ def resample_inserted(ins: InsertedSlot, cfg: ConnectorInsertionConfig,
     """
     pl = place_asset(ins.asset, ins.slot, cfg, ins.draws,
                      sampling=(px_per_unit, spacing_px, max_points))
-    col = tint_and_jitter(pl.colors, ins.wire_bgr, cfg.wire_tint,
-                          cfg.asset_color_jitter, np.asarray(ins.draws.u_color))
+    col, _ = connector_colours(pl.colors, pl.axial, ins.wire_bgr, cfg, ins.draws.u_color,
+                               ins.draws.aug_uniforms())
     return pl.points, col, int(len(pl.points))

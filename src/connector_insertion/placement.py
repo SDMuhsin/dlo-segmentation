@@ -42,6 +42,14 @@ class SlotDraws:
     u_color: tuple[float, float, float, float]
     sub_seed: int
 
+    def aug_uniforms(self) -> np.ndarray:
+        """8 uniforms for the colour variants, from a stream seeded by ``sub_seed``.
+
+        Separate from the planner stream so that the draws of every slot stay
+        identical whether the diversity knobs are on or off.
+        """
+        return np.random.RandomState((self.sub_seed + 40503) % (2**31)).uniform(size=8)
+
 
 def draw_slot_randoms(rng: np.random.RandomState) -> SlotDraws:
     """Consume exactly 12 uniforms + 1 integer from ``rng``."""
@@ -118,6 +126,7 @@ class Placement:
     roll_deg: float
     flipped: bool
     tilt_deg: float
+    axial: "np.ndarray | None" = None   # canonical long-axis coordinate of each point
 
 
 def place_asset(asset: ConnectorAsset, slot: Slot, cfg: ConnectorInsertionConfig,
@@ -137,6 +146,7 @@ def place_asset(asset: ConnectorAsset, slot: Slot, cfg: ConnectorInsertionConfig
     nc = asset.normals[sel].astype(np.float64)
     col = asset.colors[sel]
 
+    axial = pc[:, 0].copy()
     flipped = bool(draws.u_flip < cfg.flip_prob)
     if flipped:                                   # mirror across the XY plane
         pc = pc * np.array([1.0, 1.0, -1.0]); nc = nc * np.array([1.0, 1.0, -1.0])
@@ -171,4 +181,5 @@ def place_asset(asset: ConnectorAsset, slot: Slot, cfg: ConnectorInsertionConfig
         pw = e + (T @ (pw - e).T).T
         nw = (T @ nw.T).T
     return Placement(points=pw, normals=nw, colors=col, fit=fit,
-                     roll_deg=float(np.rad2deg(roll)), flipped=flipped, tilt_deg=tilt)
+                     roll_deg=float(np.rad2deg(roll)), flipped=flipped, tilt_deg=tilt,
+                     axial=axial)

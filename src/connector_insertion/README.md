@@ -1,203 +1,172 @@
 # connector_insertion
 
-Replaces the tiny point-splat connector blobs of the PointWire renderer with real
-3D connector models (GLB and similar). The swap happens in 3D: after colours and
-textures are applied to the harness point cloud, before rasterisation. The
-rasteriser, the lighting bake, the labels and the depth image then treat the new
-points like any other point.
-
-The stage is off by default. With it off, every rendered byte is unchanged.
+Swaps the little point-splat connector blobs in the PointWire renders for real 3D
+connector models (GLB etc.). The swap happens in 3D, after harness colouring and
+before rasterisation, so lighting, labels and depth treat the new points like any
+others. Off by default; with it off, renders are byte-identical.
 
 ## Quick start
 
 ```bash
 cd /workspace/kiat_crefle
 
-# 1. Convert the models once (re-run whenever you add or edit one)
+# 1. Convert the models once (re-run after adding or editing one)
 PYTHONPATH=src ./env/bin/python -m connector_insertion.build_library
 
-# 2. Render with the stage on (README recipe plus three variables)
+# 2. Render with the stage on
 KIAT_OUTPUT_ROOT=data/render_3way_conninsert KIAT_DATASET_MODE=phase13 \
 KIAT_BG_DIR=data/textures/backgrounds_p4orig11 KIAT_DLO_UNICOLOR=1 \
 KIAT_P13_LIGHTING=1 KIAT_CONNINS=1 KIAT_CONNINS_SCALE_MULT=2.0 \
 ./env/bin/python src/render_full_dataset.py --workers 8
 ```
 
-`KIAT_CONNECTOR_SCALE` only changes how original class 3 points splat. Inserted
+`KIAT_CONNECTOR_SCALE` still only affects the original class-3 points. Inserted
 points ignore it unless `KIAT_CONNINS_USE_CONNECTOR_DISC=1`.
 
-## Architecture
+## How it fits together
 
 ```
-GLB files ──build_library──> data/connector_models_3d/_library/<name>.npz   (once)
+GLB files --build_library--> data/connector_models_3d/_library/<name>.npz
 
-per rendered source (convert_one_video, phase9/11/12/13 only):
-  pcl, seg, point_rgb ──> plan_connector_insertion(...) ──> ConnectorInsertion
-        slots.detect_slots     cluster seg==3, axis, length, width, wire side
-        placement.place_asset  scale, rotate, anchor at the wire end
-        colour.tint_and_jitter native colours or wire tint
-  convert_to_video_dataset:  harness[~drop_mask] + extras appended to the combined cloud
-  apply_scene_lighting       lights the extras together with everything else
-  rasterize_view             label INSERTED_CONNECTOR_LABEL -> PNG label 4, z-buffered
+per rendered source (static phase9/11/12/13 renders only):
+  pcl, seg, point_rgb --> plan_connector_insertion() --> ConnectorInsertion
+      slots.py      find connector clusters (seg==3): axis, length, width, wire side
+      placement.py  scale + rigid transform of an asset into the slot
+      colour.py     native colours, wire tint, jitter, colour variants
+  harness[~drop_mask] + extra points go into the combined cloud
+  apply_scene_lighting lights them with everything else
+  rasterize_view writes them as PNG label 4, z-buffered
 ```
 
-| Module | Role |
+| Module | What it does |
 |---|---|
-| `constants.py` | `INSERTED_CONNECTOR_LABEL` (103), pixel scale, RNG offset. The only place the label is defined. |
-| `config.py` | `ConnectorInsertionConfig`, a frozen validated dataclass with every knob. `from_env`, `from_dict`, `from_json`. |
-| `library.py` | Reads the `.npz` library (numpy only). Include/exclude globs and weights. |
-| `assets.py` | Mesh loading, textured surface sampling, PCA canonicalisation, outer-shell filter (needs trimesh). |
-| `build_library.py` | CLI that builds the library and maintains `manifest.json`. |
-| `slots.py` | Finds connector slots in a harness cloud. |
-| `placement.py` | Pure geometry: size fit and rigid transform of an asset into a slot. |
-| `colour.py` | Wire tint and colour jitter. |
-| `insert.py` | `plan_connector_insertion`, the one entry point. Never mutates its inputs. |
-| `tests/` | `unittest` suite. |
+| `constants.py` | `INSERTED_CONNECTOR_LABEL` (103), pixel scale, RNG offset. |
+| `config.py` | `ConnectorInsertionConfig`, frozen dataclass with every knob. `from_env`, `from_dict`, `from_json`. |
+| `library.py` | Reads the `.npz` library. Include/exclude globs, weights. |
+| `assets.py` | Mesh loading, textured surface sampling, canonicalisation, outer-shell filter (needs trimesh). |
+| `build_library.py` | CLI that builds the library and keeps `manifest.json` up to date. |
+| `slots.py`, `placement.py`, `colour.py` | See diagram. |
+| `insert.py` | `plan_connector_insertion`, the single entry point. Does not mutate its inputs. |
+| `zoom.py` | Close-up views, see below. |
+| `tests/` | unittest suite. |
 
-`plan_connector_insertion(pcl, seg, point_rgb, cfg, rng, library)` returns an
-immutable `ConnectorInsertion` with `drop_mask` (bool over the harness points),
-`extra_pts`, `extra_rgb`, `extra_labels` and a `report` dict. When the stage is
-disabled, the library is empty or no slot exists, it returns an empty result.
+`plan_connector_insertion(pcl, seg, point_rgb, cfg, rng, library)` returns
+`drop_mask`, `extra_pts`, `extra_rgb`, `extra_labels` and a `report` dict. Empty
+result if the stage is off, the library is empty, or there is no slot.
 
-The persisted per-point `pointclouds/*.npy` and `labels/*.npy` stay (4096,) and
-unchanged. When the stage is on, each source also gets
-`<split>/<set>/connector_insertion/<frame>.json` with the planner report, and
-`metadata.json` gains a `connector_insertion` block with the full config.
+The saved `pointclouds/*.npy` and `labels/*.npy` are untouched. With the stage on,
+each source also gets `<split>/<set>/connector_insertion/<frame>.json` (planner
+report) and `metadata.json` gets a `connector_insertion` block with the config.
 
-## Canonical asset frame
+## Asset frame
 
-Every library file stores one asset as a coloured surface point cloud with
-centre at the origin, long axis on +X, long extent exactly 1.0, cable end at -X
-and mating end at +X. Y is the wider cross-section direction. Colours are uint8
-BGR. Placement maps canonical -X onto the direction from the connector toward
-its wire, so the cable end always faces the wire and the cable side face sits at
-the wire end of the slot.
+Each library file is a coloured surface point cloud: centred at the origin, long
+axis on +X with length 1.0, cable end at -X, mating end at +X, Y the wider
+cross-section, colours uint8 BGR. Placement points -X at the wire, so the cable
+end always sits at the wire end of the slot.
 
 ## Knobs
 
-Every field of `ConnectorInsertionConfig` is also an env var named
-`KIAT_CONNINS_<FIELD>`. The master switch is `KIAT_CONNINS`. Lists are comma
-separated, weights are `name=w,name=w`.
+Every config field is also an env var `KIAT_CONNINS_<FIELD>`. Master switch is
+`KIAT_CONNINS`. Lists are comma separated, weights are `name=w,name=w`.
 
 | Field | Default | Meaning |
 |---|---|---|
 | `enabled` (`KIAT_CONNINS`) | off | Master switch. |
 | `library_dir` | `data/connector_models_3d/_library` | Library folder. |
-| `include`, `exclude` | all, none | fnmatch globs on asset names. |
-| `weights` | 1 each | Per-asset sampling weights. |
-| `replace_prob` | 1.0 | Chance that each slot is replaced. |
-| `max_per_frame` | 24 | Cap on replaced slots per source, largest clusters first. |
-| `fit_mode` | `length` | Fit the asset length to the slot length, its width to the slot width, or `min`, `max`, `geomean` of the two scales. |
-| `scale_mult` | 1.0 | Global size multiplier (the bulky connector cue). |
-| `scale_jitter` | 0.0 | Uniform +- fraction on the size. |
-| `min_length_px`, `max_length_px` | 12, 48 | Clamp on the final connector length in pixel equivalents. |
-| `px_per_unit` | 218.18 | World units to pixels (renderer SCALE). |
-| `roll_mode` | `random` | Roll about the connector axis: `random`, `fixed` (uses `roll_deg`), `none`. |
-| `roll_deg` | 0 | Roll for `fixed`. 0 puts the asset's wide side along the slot's wide direction. |
-| `tilt_jitter_deg` | 0 | Max random tilt of the axis about the cable face. |
-| `flip_prob` | 0 | Mirror probability. |
-| `wire_overlap_frac` | 0 | Fraction of the length pushed into the wire. |
-| `wire_tint` | 0 | 0 keeps native colours, 1 recolours to the frame's mean wire colour. |
-| `asset_color_jitter` | 0 | +- fraction of brightness and per-channel gain. |
-| `spacing_px` | 0.5 | Target splat spacing at the final size. |
-| `min_points`, `max_points` | 300, 8000 | Point budget per connector. |
-| `cluster_eps` | 0.05 | DBSCAN eps (world units) for slot detection. |
-| `min_cluster_points` | 8 | Smaller clusters are ignored. |
-| `split_large`, `split_length_px` | off, 40 | KMeans split of merged clusters longer than the threshold. |
-| `use_connector_disc` (`KIAT_CONNINS_USE_CONNECTOR_DISC`) | off | Splat inserted points with the `KIAT_CONNECTOR_SCALE` disc. This one is read by `pcl_to_rgbd.py`. |
+| `include`, `exclude`, `weights` | all, none, 1 each | Asset selection. |
+| `replace_prob` | 1.0 | Chance a slot is replaced. |
+| `max_per_frame` | 24 | Max replaced slots per source, largest first. |
+| `fit_mode` | `length` | `length`, `width`, `min`, `max` or `geomean` of the two scales. |
+| `scale_mult`, `scale_jitter` | 1.0, 0 | Global size multiplier, +- fraction jitter. |
+| `min_length_px`, `max_length_px` | 12, 48 | Clamp on final connector length. |
+| `px_per_unit` | 218.18 | Renderer SCALE. |
+| `roll_mode`, `roll_deg` | `random`, 0 | Roll about the axis: `random`, `fixed`, `none`. |
+| `tilt_jitter_deg`, `flip_prob` | 0, 0 | Axis tilt, mirror probability. |
+| `wire_overlap_frac` | 0 | Fraction of length pushed into the wire. |
+| `wire_tint` | 0 | 0 native colours, 1 recoloured to the frame's mean wire colour. |
+| `asset_color_jitter` | 0 | +- fraction brightness and per-channel gain. |
+| `light_variant_prob` | 0 | Share turned white/pale plastic (luminance 180 to 240). |
+| `metal_variant_prob` | 0 | Share turned grey/silver metal, mating end at least 195 to 240. |
+| `colour_variant_prob` | 0 | Share recoloured to a random hue, saturation 0.35 to 0.9. The three probabilities sum to at most 1; the rest stay native. |
+| `hue_jitter_deg`, `sat_jitter` | 0, 0 | Global hue rotation and saturation scale, applied after the variant. |
+| `spacing_px`, `min_points`, `max_points` | 0.5, 300, 8000 | Point budget per connector. |
+| `cluster_eps`, `min_cluster_points` | 0.05, 8 | DBSCAN slot detection. |
+| `split_large`, `split_length_px` | off, 40 | KMeans split of merged clusters. |
+| `use_connector_disc` | off | Splat inserted points with the `KIAT_CONNECTOR_SCALE` disc. |
 | `seed_salt` | 0 | Added to the planner seed. |
 
-Randomness comes from `RandomState(set_id*1000 + frame_id + 733 + seed_salt)`,
-which no other renderer stream shares. Each slot draws a fixed number of values,
-so changing a knob does not reshuffle the choices of other slots.
+RNG is `RandomState(set_id*1000 + frame_id + 733 + seed_salt)`, shared with no other
+renderer stream. Each slot draws a fixed number of values, so changing one knob does
+not reshuffle the other slots.
 
-## Colour and the colour cue
-
-With `KIAT_DLO_UNICOLOR=1` the whole harness, connectors included, carries the
-wire texture. Native-coloured inserted connectors bring a colour difference
-between connector and wire back. Real connectors do differ from their cable, so
-this is a design choice. `wire_tint` sets how much of that difference remains:
-0 keeps it, 1 removes it while keeping the asset's light and dark structure.
+Colour: with `KIAT_DLO_UNICOLOR=1` the harness and its connectors share the wire
+texture. Native-coloured inserted connectors reintroduce a connector/wire colour
+difference; `wire_tint` controls how much of it stays. The variant knobs exist because
+three dark models give almost no colour range. They draw from their own stream, so
+pose and points are identical with the knobs on or off, and at 0 the result equals
+`tint_and_jitter`. Keep some share native so dark connectors stay in the mix. The
+chosen variant is logged per connector in the per-source JSON (`colour_variant`).
 
 ## Adding models
 
-1. Copy the file (`.glb`, `.gltf`, `.obj`, `.stl`, `.ply`) into `data/connector_models_3d/`.
-2. Run the build command above. A stub entry appears in `manifest.json`.
-3. Fill in `source_url`, `creator`, `license`. Set `license_verified` to true only after checking the source page.
-4. Look at `results/connector_insertion/make_library_sheet.py` output (or any scatter plot of the `.npz`). If the cable end is wrong, set `cable_end` in the manifest to the direction in the model's own coordinates that points toward the cable (`+x`, `-x`, `+y`, `-y`, `+z`, `-z`) and rebuild with `--force`.
+1. Drop the file (`.glb`, `.gltf`, `.obj`, `.stl`, `.ply`) into `data/connector_models_3d/`.
+2. Run the build command. A stub appears in `manifest.json`.
+3. Fill in `source_url`, `creator`, `license`. Set `license_verified` only after reading the source page.
+4. Check a scatter plot of the `.npz`. If the cable end is wrong, set `cable_end` in the manifest (`+x`, `-x`, `+y`, `-y`, `+z`, `-z`, in the model's own frame) and rebuild with `--force`.
 
-The builder samples 400k area-uniform points, reads `baseColorTexture` through
-UV barycentric interpolation (textures above 1024 px are downscaled), falls back
-to the material colour, and drops samples that no direction in 32 views can see
-(`--no-shell` keeps them). Cable-end auto detection picks the narrower end of the
-long axis. That heuristic is right for the three current assets and can fail on
-models without a strain relief, hence the override.
+The builder samples 400k points, reads the base colour texture via UV (downscaled
+above 1024 px) or falls back to the material colour, and drops points not visible
+from any of 32 directions (`--no-shell` keeps them). The cable end is auto-detected
+as the narrower end; that can fail on models without a strain relief, hence the override.
 
-## Zoom views (opt-in close-ups)
+## Zoom views
 
-The standard renders are orthographic at 218 px/unit, so a connector is 12 to 48 px long. Zoom views add N
-extra 640x480 close-ups per source, centred on a connector slot, at a larger pixel scale. Default OFF
-(`KIAT_CONNINS_ZOOM_VIEWS=0`): every existing render is byte-identical. Needs `KIAT_CONNINS=1`, a static
-phase12/phase13 render and at least one slot (sources without a slot get no zoom files, or a random wire
-location with `zoom_fallback=wire`).
+Standard renders are orthographic at 218 px/unit, so a connector is 12 to 48 px long.
+Zoom views add N extra 640x480 close-ups per source, centred on a connector slot.
+Off by default (`KIAT_CONNINS_ZOOM_VIEWS=0`). Needs `KIAT_CONNINS=1` and a static
+phase12/phase13 render.
 
 ```bash
 KIAT_CONNINS=1 KIAT_CONNINS_SCALE_MULT=2.0 KIAT_CONNINS_ZOOM_VIEWS=3 ... python src/render_full_dataset.py
 PYTHONPATH=src ./env/bin/python -m connector_insertion.zoom_preview --set 0 --frame 5 --zoom 4 --asset usb-a_tip
 ```
 
-How a zoom view is built (`zoom.py`, hook after the six standard views in `convert_one_video`):
+What happens per view (`zoom.py`, runs after the six standard views):
 
-- Camera: a canonical view rotation (or a perturbed one), centred on the slot with a bias toward the wire-side
-  end plus jitter, zoom chosen so the connector's projected length is a random fraction of the frame height,
-  clamped to `[zoom_min, zoom_max]`. Views that foreshorten the connector are skipped; up to `zoom_max_attempts`
-  candidates are tried until at least `zoom_min_visible_frac` of the connector is unoccluded.
-- `rasterize_view(..., zoom, centre, point_radius)`: defaults are an exact no-op. Depth encoding is unchanged.
-  Zoomed splatting is vectorised, window-culled and uses a stable depth sort. Splat radius is `ceil(zoom)` for
-  scene points, `zoom_connector_radius` (1) for connector points, `zoom_wire_splat_radius` (2) for tube points,
-  1 for class-4 noise specks.
-- Connectors are re-sampled from the library at `zoom_connector_spacing_px` on screen (same pose, size and colours;
-  the sparse points are a prefix of the dense ones). The library has 150k points per asset, never upsampled.
-- Wire: with `zoom_wire_densify` the harness wire points are replaced by a smooth hollow tube along the smoothed
-  skeleton (radius per node from the point spread, caps at free ends, camera-facing half only, colours
-  inverse-distance weighted from the lit harness points). The tube step is `zoom_wire_step_px` (default 1.5 px, not
-  0.5: a hollow tube at 0.5 px would need about 10x the points).
-- Floor in front: from the canonical `bottom` camera the 3D floor points sit between camera and harness, and their enlarged splats would be drawn over the wire and connector. `bottom` is excluded by default. For every candidate view the renderer also counts background points in the window that are nearer than the nearest harness point; candidates with more than 5 are tried last, and any such points are culled from the zoom cloud (a hole in the floor is invisible, the floor is the nearest layer there). The count and the culled number are in the per-view JSON (`occluding_bg_points`, `culled_background_points`).
-- Lighting: not re-run. Scene points keep their baked colours; re-sampled connector points go through the same
-  `apply_scene_lighting` call (it only depends on world position).
-- Backdrop: `zoom_backdrop_mode=crop` crops the camera window of the 2D photo and resizes it bicubically, the image a
-  zoom-times larger render would show. `static` keeps the unzoomed photo.
-- Outputs: `{src:04d}_{anim:02d}_zoom{j}.png` in `rgb/`, `depth/`, `label/`; the per-source JSON gains a
-  `zoom_views` list (view, rotation, centre, zoom, target and planned fraction, visibility, attempts, seconds);
-  `metadata.json` gains `zoom_views.names`. Zoom names are NOT added to `views`.
-- Staging: `prepare_dformer_data.py --include-zoom` stages them (default off, files missing for slotless sources
-  are skipped silently). `reencode_labels_3way.py` needs no change. A zoom view belongs to its source, so it
-  follows the source's set-level split and the `--src-frame-step` / `--src-stride` subsampling (no leakage).
-- Randomness: `RandomState(set_id*1000 + frame_id + 1531 + seed_salt)`, created only when `zoom_views > 0`; each
-  view draws a fixed number of values.
+- Camera: a canonical view (optionally perturbed), centred near the slot with jitter.
+  Zoom is picked so the connector covers a random fraction of the frame height. Views
+  that foreshorten or occlude the connector are retried up to `zoom_max_attempts`.
+- Connectors are re-sampled from the library at `zoom_connector_spacing_px` on screen,
+  same pose and colours. Wire points are replaced by a smooth tube along the skeleton
+  (`zoom_wire_densify`). Scene points keep their baked colours with splat radius `ceil(zoom)`.
+- The `bottom` view is excluded by default: from there floor points sit in front of the
+  harness. Background points nearer than the harness are culled in any view.
+- Backdrop: `crop` resizes the camera window of the 2D photo; `static` keeps it as is.
+- Outputs: `{src:04d}_{anim:02d}_zoom{j}.png` in `rgb/`, `depth/`, `label/`, plus a
+  `zoom_views` list in the per-source JSON. `prepare_dformer_data.py --include-zoom`
+  stages them. A zoom view follows its source's split, so no leakage.
+- RNG: `RandomState(set_id*1000 + frame_id + 1531 + seed_salt)`.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `zoom_views` | 0 | Close-ups per source, 0 = OFF. |
-| `zoom_target_frac_min/max` | 0.10 / 0.45 | Connector projected length over frame height, uniform draw. |
+| `zoom_views` | 0 | Close-ups per source. |
+| `zoom_target_frac_min/max` | 0.10 / 0.45 | Connector length over frame height. |
 | `zoom_min/max` | 1.5 / 8.0 | Clamp on the zoom factor. |
-| `zoom_centre_jitter` | 0.08 | Centre jitter, fraction of frame height. |
-| `zoom_centre_bias` | 0.3 | Centre along the connector, 0 cable end, 1 tip. |
-| `zoom_rotation_mode`, `zoom_perturb_deg` | canonical, 15 | `canonical` or `perturb` (canonical plus random rotation). |
-| `zoom_min_projected_frac` | 0.6 | Skip views foreshortening the connector below this share of its best view. |
+| `zoom_centre_jitter`, `zoom_centre_bias` | 0.08, 0.3 | Centre jitter (frame fraction), position along the connector (0 cable end, 1 tip). |
+| `zoom_rotation_mode`, `zoom_perturb_deg` | canonical, 15 | `canonical` or `perturb`. |
+| `zoom_min_projected_frac` | 0.6 | Skip views foreshortening the connector below this. |
 | `zoom_max_attempts`, `zoom_min_visible_frac`, `zoom_min_connector_px` | 3, 0.6, 100 | Occlusion retry rule. |
-| `zoom_wire_densify` | on | Smooth tube instead of chunky harness points. |
-| `zoom_wire_step_px`, `zoom_wire_splat_radius` | 1.5, 2 | Tube sampling and splat. |
-| `zoom_bg_radius_mult` | 1.0 | Scene splat radius `ceil(zoom x mult)`. |
+| `zoom_wire_densify`, `zoom_wire_step_px`, `zoom_wire_splat_radius` | on, 1.5, 2 | Wire tube. |
+| `zoom_bg_radius_mult` | 1.0 | Scene splat radius multiplier. |
 | `zoom_backdrop_mode` | crop | `crop` or `static`. |
 | `zoom_connector_spacing_px`, `zoom_max_points`, `zoom_connector_radius` | 0.7, 150000, 1 | Connector sampling. |
-| `zoom_exclude_views` | bottom | Canonical views never used as the zoom camera base (comma separated env list). |
-| `zoom_fallback` | skip | `skip` or `wire` for sources without a slot. |
+| `zoom_exclude_views` | bottom | Canonical views never used as zoom base. |
+| `zoom_fallback` | skip | `skip` or `wire` for sources with no slot. |
 
-Env var for each is `KIAT_CONNINS_<FIELD>`. Limits: the scene (floor, clutter, speckle floor points) is point splats
-and looks mosaic or dotted at 5x and above; the 2D backdrop is blurry at high zoom; `KIAT_CONNECTOR_SCALE` discs and
-the soft-edge wire pass (`KIAT_P26_SOFTEDGE`) are not applied in zoom views; the connectors are mostly flat dark
-plastic with no per-point shading.
+Known limits: the point-splat scene looks dotted at 5x and above, the backdrop gets
+blurry, `KIAT_CONNECTOR_SCALE` discs and `KIAT_P26_SOFTEDGE` are not applied in zoom
+views, and the connectors are mostly flat dark plastic with no per-point shading.
 
 ## Tests
 
@@ -208,8 +177,6 @@ PYTHONPATH=src ./env/bin/python -m unittest discover -s src/connector_insertion/
 
 ## Limits
 
-Static renders only (`num_frames == 1`). The v2 animated mode would need the
-models to follow the skeleton, and the feature raises there. Wire-free frames
-skip the planner. Models carry flat colours or textures without lighting
-information beyond what `apply_scene_lighting` bakes, so dark plastic reads as a
-dark silhouette at 12 to 25 px.
+Static renders only (`num_frames == 1`); the animated mode raises. Wire-free frames
+skip the planner. Models have no lighting beyond what `apply_scene_lighting` bakes,
+so dark plastic is a dark silhouette at 12 to 25 px.
