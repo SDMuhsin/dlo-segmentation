@@ -1854,7 +1854,9 @@ def main():
                       f"ckpt{tuple(state_dict[mk].shape)} vs "
                       f"model{tuple(tgt_sd[mk].shape)}")
             del state_dict[mk]
+        state_dict.pop('criterion.weight', None)  # Preserve requested class weights
         missing, unexpected = target.load_state_dict(state_dict, strict=False)
+        if rank == 0: print('    Active CE class weights:', target.criterion.weight.detach().cpu().tolist())
         if rank == 0:
             print(f"    missing keys ({len(missing)}): "
                   f"{missing[:5]}{' ...' if len(missing) > 5 else ''}")
